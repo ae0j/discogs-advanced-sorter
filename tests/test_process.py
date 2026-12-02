@@ -8,6 +8,7 @@ from urllib.parse import parse_qs, urlparse
 import process
 from process import (
     DiscogsNotFoundError,
+    DiscogsProtocolError,
     DiscogsTemporaryError,
     DiscogsUnsupportedUrlError,
     _cursor_before,
@@ -131,6 +132,44 @@ class UrlParsingTests(unittest.TestCase):
 
 
 class SellerInputTests(unittest.TestCase):
+    @patch("process._persisted_query")
+    def test_matches_only_the_full_seller_name_regardless_of_case(self, query):
+        query.return_value = {"data": {"sellerSuggestions": [
+            {"uid": 10, "name": "DJ.Records-US"}, {"uid": 20, "name": "DJ.Records"},
+        ]}}
+        self.assertEqual(process._resolve_seller_id("dj.records"), 20)
+        query.assert_called_once_with("SellerSuggestions", {"term": "dj.records", "wantlist": False},
+                                      process.SELLER_SUGGESTIONS_HASH, "https://www.discogs.com/shop/list/")
+
+    @patch("process._persisted_query")
+    def test_empty_similar_or_ambiguous_names_do_not_select_a_seller(self, query):
+        for rows in ([], [{"uid": 1, "name": "example-store"}],
+                     [{"uid": 1, "name": "Example"}, {"uid": 2, "name": "Example"}]):
+            with self.subTest(rows=rows), self.assertRaisesRegex(DiscogsNotFoundError, "exactly"):
+                query.return_value = {"data": {"sellerSuggestions": rows}}
+                process._resolve_seller_id("example")
+
+    @patch("process._persisted_query")
+    def test_malformed_suggestions_do_not_report_a_missing_seller(self, query):
+        for rows in (None, {}, [None], [{"uid": 1}], [{"uid": 0, "name": "Example"}]):
+            with self.subTest(rows=rows), self.assertRaises(DiscogsProtocolError):
+                query.return_value = {"data": {"sellerSuggestions": rows}}
+                process._resolve_seller_id("Example")
+
+    @patch("process._resolve_seller_id", return_value=987)
+    def test_numeric_profile_name_and_marketplace_id_are_distinct(self, lookup):
+        urls = [
+            ("https://www.discogs.com/seller/123/profile?format=Vinyl", 987),
+            ("https://www.discogs.com/shop/list/?seller=123&formatName=Vinyl", 123),
+        ]
+        for url, expected_id in urls:
+            parsed = parse_and_validate_sell_list_url(url)
+            query = marketplace_query_from_url(parsed["marketplace_url"],
+                        numeric_seller_is_username=parsed["numeric_seller_is_username"])
+            self.assertEqual(query["filter"]["seller"], [expected_id])
+            self.assertEqual(query["filter"]["formatName"], ["Vinyl"])
+        lookup.assert_called_once_with("123")
+
     def test_removes_invisible_copy_paste_characters(self):
         self.assertEqual(normalize_seller_input("\ufeff  koreadisco\u200b "), "koreadisco")
 
@@ -175,15 +214,14 @@ class TransportTests(unittest.TestCase):
 
     @patch("process.time.sleep", return_value=None)
     @patch("process._session")
-    def test_404_is_missing_seller_but_403_is_retryable(self, session_factory, _sleep):
+    def test_missing_marketplace_endpoint_and_temporary_block_are_distinct(self, session_factory, _sleep):
         session = Mock()
         session_factory.return_value = session
 
         not_found = Mock(status_code=404)
-        not_found.json.return_value = {"message": "User not found"}
         session.request.return_value = not_found
-        with self.assertRaises(DiscogsNotFoundError):
-            _request_json("GET", "https://example.test", context="seller lookup")
+        with self.assertRaisesRegex(DiscogsProtocolError, "expected address"):
+            _request_json("POST", "https://example.test", context="SellerSuggestions query")
 
         challenged = Mock(status_code=403)
         challenged.json.side_effect = ValueError

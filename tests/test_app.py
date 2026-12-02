@@ -39,6 +39,18 @@ class AppTests(unittest.TestCase):
         )
         self.assertEqual(start.call_count, 1)
 
+    @patch("app.threading.Thread.start")
+    def test_numeric_username_and_numeric_id_start_separate_searches(self, start):
+        with app.test_client() as client:
+            profile = client.post("/", data={
+                "filtered_url": "https://www.discogs.com/seller/123/profile"
+            }).get_json()
+            marketplace = client.post("/", data={
+                "filtered_url": "https://www.discogs.com/shop/list/?seller=123"
+            }).get_json()
+        self.assertNotEqual(profile["unique_id"], marketplace["unique_id"])
+        self.assertEqual(start.call_count, 2)
+
     @patch("app.threading.Thread.start", return_value=None)
     def test_task_status_exposes_progress_fields(self, _start):
         with app.test_client() as client:

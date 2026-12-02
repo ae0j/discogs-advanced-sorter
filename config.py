@@ -20,7 +20,6 @@ class Config:
     RETRY_BACKOFF_SECONDS = 1.5
     CURL_IMPERSONATE = "chrome"
 
-    DISCOGS_API_BASE = "https://api.discogs.com"
     DISCOGS_WEB_BASE = "https://www.discogs.com"
     DISCOGS_API_USER_AGENT = (
         "DiscogsAdvancedSorter/2.0 "

@@ -12,7 +12,7 @@ import time
 import unicodedata
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
-from urllib.parse import parse_qsl, quote, unquote, urlencode, urlparse, urlunparse
+from urllib.parse import parse_qsl, unquote, urlencode, urlparse, urlunparse
 
 from config import Config
 from curl_compat import load_curl_requests
@@ -37,6 +37,9 @@ MARKETPLACE_SEARCH_HASH = (
 )
 STYLES_HASH = (
     "4c514376b334ff2363ebf0c1b137de12d315ea16f6d492d20e46c89e7116843d"
+)
+SELLER_SUGGESTIONS_HASH = (
+    "f262cab8b59b4022e8e061eacc9a8c95fec1ba6dc5dd3874cfafaa0774cdaf1d"
 )
 RELEASE_DETAILS_HASH = (
     "ee9d48441023ebd1e6ca169e550581b45de216e88b40711acb6617e49e1bb0cb"
@@ -305,8 +308,11 @@ def parse_and_validate_sell_list_url(raw_url):
         for key, value in parse_qsl(parsed.query, keep_blank_values=True)
         if key.lower() not in {"page", "after"}
     ]
+    numeric_seller_is_username = False
     if profile_match is not None:
         seller_name = normalize_seller_input(unquote(profile_match.group(1)))
+        # /seller/123/profile names user "123". /shop/list/?seller=123 uses ID 123.
+        numeric_seller_is_username = seller_name.isdigit()
         query_params = [
             (key, value) for key, value in query_params if key.lower() != "seller"
         ]
@@ -329,6 +335,7 @@ def parse_and_validate_sell_list_url(raw_url):
     return {
         "marketplace_url": marketplace_url,
         "base_query_params": query_params,
+        "numeric_seller_is_username": numeric_seller_is_username,
     }
 
 
@@ -425,11 +432,6 @@ def _request_discogs(
                 except Exception as exc:
                     last_error = exc
             elif response.status_code == 404:
-                if context == "seller lookup":
-                    raise DiscogsNotFoundError(
-                        "This Discogs seller does not exist. "
-                        "Check the seller name and try again."
-                    )
                 raise DiscogsProtocolError(
                     f"Discogs no longer exposes {context} at the expected address. "
                     "Please update the sorter."
@@ -621,18 +623,36 @@ def _persisted_query(operation_name, variables, sha256_hash, referer):
 
 def _resolve_seller_id(username):
     username = normalize_seller_input(username)
-    payload = _request_json(
-        "GET",
-        f"{Config.DISCOGS_API_BASE}/users/{quote(username, safe='')}",
-        headers={"Accept": "application/json"},
-        context="seller lookup",
+    payload = _persisted_query(
+        "SellerSuggestions",
+        {"term": username, "wantlist": False},
+        SELLER_SUGGESTIONS_HASH,
+        f"{Config.DISCOGS_WEB_BASE}/shop/list/",
     )
-    seller_id = _safe_int(payload.get("id")) if isinstance(payload, dict) else 0
-    if not seller_id:
+    data = payload.get("data") if isinstance(payload, dict) else None
+    suggestions = data.get("sellerSuggestions") if isinstance(data, dict) else None
+    invalid_response = (
+        "Discogs returned an unexpected seller search response. Please update the sorter."
+    )
+    if not isinstance(suggestions, list):
+        raise DiscogsProtocolError(invalid_response)
+
+    seller_ids = set()
+    for seller in suggestions:
+        if not isinstance(seller, dict) or not isinstance(seller.get("name"), str):
+            raise DiscogsProtocolError(invalid_response)
+        if seller["name"].casefold() == username.casefold():
+            seller_id = seller.get("uid")
+            if type(seller_id) is not int or seller_id <= 0:
+                raise DiscogsProtocolError(invalid_response)
+            seller_ids.add(seller_id)
+    if len(seller_ids) != 1:
         raise DiscogsNotFoundError(
-            "This Discogs seller does not exist. Check the seller name and try again."
+            f'Discogs Marketplace could not match the seller name "{username}" exactly. '
+            "Check the spelling, or select the seller on Discogs Marketplace and "
+            "paste the resulting link in the Filtered Discogs URL field."
         )
-    return seller_id
+    return seller_ids.pop()
 
 
 def _get_style_ids_by_name(referer):
@@ -714,7 +734,7 @@ def _group_url_params(raw_url):
     return grouped
 
 
-def marketplace_query_from_url(raw_url):
+def marketplace_query_from_url(raw_url, *, numeric_seller_is_username=False):
     grouped = _group_url_params(raw_url)
     referer = raw_url
     graph_filter = {}
@@ -746,7 +766,7 @@ def marketplace_query_from_url(raw_url):
         values = grouped.get(key) or []
         converted = []
         for value in values:
-            if key == "seller" and not str(value).isdigit():
+            if key == "seller" and (numeric_seller_is_username or not value.isdigit()):
                 converted.append(_resolve_seller_id(value))
             else:
                 entity_id = _slugged_entity_id(value)
@@ -1278,7 +1298,10 @@ def initiate_task(form_data, app_instance, unique_id):
 
                 if form_data.get("mode") == "url":
                     search_query = marketplace_query_from_url(
-                        form_data["marketplace_url"]
+                        form_data["marketplace_url"],
+                        numeric_seller_is_username=form_data.get(
+                            "numeric_seller_is_username", False
+                        ),
                     )
                 else:
                     search_query = marketplace_query_for_seller(

@@ -25,7 +25,10 @@ _in_flight_lock = threading.Lock()
 
 def task_key(form_data):
     if form_data.get("mode") == "url":
-        return ("url", form_data["marketplace_url"])
+        return (
+            "url", form_data["marketplace_url"],
+            form_data.get("numeric_seller_is_username", False),
+        )
     return ("seller", form_data["user_input"].casefold())
 
 
@@ -91,6 +94,7 @@ def index():
 
             form_data["mode"] = "url"
             form_data["marketplace_url"] = url_data["marketplace_url"]
+            form_data["numeric_seller_is_username"] = url_data["numeric_seller_is_username"]
         else:
             try:
                 form_data["user_input"] = normalize_seller_input(seller_input)

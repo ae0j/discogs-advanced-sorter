@@ -22,10 +22,12 @@ from graphql.language.ast import (
 )
 
 
-SUPPORTED_OPERATIONS = frozenset({"MarketplaceSearch", "Styles"})
+SUPPORTED_OPERATIONS = frozenset({"MarketplaceSearch", "SellerSuggestions", "Styles"})
 MAX_CLIENT_ASSETS = 8
 _TEMPLATE = re.compile(
-    r"[\w$]+`(\s*query\s+(?:MarketplaceSearch|Styles)\b(?:\\.|[^`\\])*)`"
+    r"[\w$]+`(\s*query\s+(?:"
+    + "|".join(sorted(SUPPORTED_OPERATIONS))
+    + r")\b(?:\\.|[^`\\])*)`"
 )
 _HASH_LITERAL = re.compile(r"[\"'`]([a-f0-9]{64})[\"'`]")
 

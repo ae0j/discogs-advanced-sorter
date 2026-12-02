@@ -72,6 +72,13 @@ If both seller and URL are filled, URL mode is used.
 
 ## Troubleshooting
 
+- Seller search says `HTTP 401` or asks you to authenticate:
+  - Stop the old sorter, unpack the updated ZIP into a new folder, and start it
+    there. The updated sorter uses the public Marketplace seller search. You
+    can search by seller name without a Discogs login or API token.
+- Discogs Marketplace cannot match a seller name exactly:
+  - Check the spelling. If the seller has listings, select that seller on
+    Discogs Marketplace and paste the resulting link in **Filtered Discogs URL**.
 - A known seller temporarily fails:
   - The sorter now distinguishes a missing seller from a Discogs security check
     or rate limit. Follow the displayed retry message instead of retyping the

@@ -26,6 +26,13 @@ EXPIRED = {
     }}]
 }
 OLD_HASH = "f0f3f63df448343350caf9d10f0dbf6f9810997bc436e01bcad03f95f8e4a624"
+# Seller filter in Discogs' public Marketplace client, index-Y7bdpz4q.js (2026-12-02).
+SELLER_CLIENT = """
+const suggestions = gql`query SellerSuggestions($term: String!, $wantlist: Boolean) {
+    sellerSuggestions(term: $term, wantlist: $wantlist) { uid name }
+}`;
+const hashes = ["f262cab8b59b4022e8e061eacc9a8c95fec1ba6dc5dd3874cfafaa0774cdaf1d"];
+"""
 
 
 class QueryDiscoveryTests(unittest.TestCase):
@@ -137,6 +144,19 @@ class PersistedQueryRecoveryTests(unittest.TestCase):
             mocked.start()
             self.addCleanup(mocked.stop)
         self.queries = query_definitions_from_bundle(BUNDLE)
+
+    @patch("process._request_client_text", side_effect=[PAGE, SELLER_CLIENT])
+    @patch("process._request_json")
+    def test_seller_lookup_recovers_from_a_retired_query(self, request, text):
+        suggestions = {"data": {"sellerSuggestions": [{"uid": 42, "name": "Example"}]}}
+        request.side_effect = [EXPIRED, suggestions]
+        with patch.object(process, "SELLER_SUGGESTIONS_HASH", OLD_HASH):
+            self.assertEqual(process._resolve_seller_id("example"), 42)
+        body = request.call_args.kwargs["json_body"]
+        self.assertIn("query SellerSuggestions", body["query"])
+        self.assertEqual(body["variables"], {"term": "example", "wantlist": False})
+        self.assertEqual(body["extensions"]["persistedQuery"]["sha256Hash"],
+                         process.SELLER_SUGGESTIONS_HASH)
 
     @patch("process._request_client_text", side_effect=[PAGE, BUNDLE])
     @patch("process._request_json")
@@ -258,9 +278,10 @@ class PersistedQueryRecoveryTests(unittest.TestCase):
                     "formatSummary": {"primaryFormat": "Vinyl"}}}
 
         def reply(method, url, **kwargs):
-            if method == "GET":
-                return {"id": 42}
+            self.assertEqual((method, url), ("POST", "https://www.discogs.com/graphql"))
             body = kwargs["json_body"]
+            if body.get("operationName") == "SellerSuggestions":
+                return {"data": {"sellerSuggestions": [{"uid": 42, "name": "koreadisco"}]}}
             if body.get("operationName") == "MarketplaceSearch":
                 if body["extensions"]["persistedQuery"]["sha256Hash"] == OLD_HASH:
                     return EXPIRED
@@ -285,8 +306,13 @@ class PersistedQueryRecoveryTests(unittest.TestCase):
             patch.object(app_module, "threading", SimpleNamespace(Thread=InlineTask)),
             app_module.app.test_client() as client,
         ):
-            for form in ({"user_input": "koreadisco"}, {"filtered_url":
-                         PAGE_URL + "?release=6023515-Example-Release"}):
+            for form, expected_filter in (
+                ({"user_input": "koreadisco"}, {"seller": [42]}),
+                ({"filtered_url": PAGE_URL + "?release=6023515-Example-Release"},
+                 {"release": [6023515]}),
+                ({"filtered_url": "https://www.discogs.com/seller/koreadisco/profile?release_id=6023515"},
+                 {"seller": [42], "release": [6023515]}),
+            ):
                 process._persisted_queries.clear()
                 text.side_effect = [PAGE, BUNDLE]
                 result = client.post("/", data=form).get_json()
@@ -298,8 +324,11 @@ class PersistedQueryRecoveryTests(unittest.TestCase):
                 self.assertIsNone(status["error"])
                 self.assertEqual(status["processed"], 1)
                 self.assertEqual(status["phase"], "complete")
-        self.assertEqual(save.call_count, 2)
-        self.assertEqual(text.call_count, 4)
+                search = next(call.kwargs["json_body"] for call in reversed(request.call_args_list)
+                              if call.kwargs["json_body"].get("operationName") == "MarketplaceSearch")
+                self.assertEqual(search["variables"]["filter"], expected_filter)
+        self.assertEqual(save.call_count, 3)
+        self.assertEqual(text.call_count, 6)
         self.assertEqual(save.call_args.args[0][0]["want"], 7)
         self.assertEqual(save.call_args.args[0][0]["have"], 3)
 
