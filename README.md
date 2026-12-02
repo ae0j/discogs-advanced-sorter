@@ -101,5 +101,6 @@ If both seller and URL are filled, URL mode is used.
 - Discogs can still apply temporary Marketplace security checks. These are now
   reported as retryable failures instead of "seller does not exist" or an empty
   result table.
-- Very large inventories can change while they are being read. The sorter
-  tolerates small live-market drift but rejects materially incomplete results.
+- Inventories can change during a search. If the sorter collects fewer listings
+  than Discogs first reported, it checks the live count again. If listings are
+  still missing, it asks you to retry.

@@ -102,6 +102,7 @@ _SUPPORTED_FILTER_KEYS = {
     "formatName",
     "genre",
     "goodDeals",
+    "hasItemPhotos",
     "hideGenericSleeves",
     "hideSleevelessMedia",
     "label",
@@ -148,6 +149,7 @@ _INTEGER_ARRAY_FILTERS = {"artist", "label", "master", "release", "seller"}
 _BOOLEAN_FILTERS = {
     "allowsOffers": "allowsOffers",
     "goodDeals": "isDeal",
+    "hasItemPhotos": "hasInventoryImages",
     "hideGenericSleeves": "hideGenericSleeves",
     "hideSleevelessMedia": "hideSleevelessMedia",
     "showUnavailable": "showUnavailable",
@@ -749,6 +751,7 @@ def marketplace_query_from_url(raw_url, *, numeric_seller_is_username=False):
 
     style_ids = list(grouped.get("styleId") or [])
     style_names = grouped.get("style") or []
+    require_all_styles = True
     if style_names:
         mapping = _get_style_ids_by_name(referer)
         for style_name in style_names:
@@ -757,10 +760,13 @@ def marketplace_query_from_url(raw_url, *, numeric_seller_is_username=False):
                 raise DiscogsUnsupportedUrlError(
                     f'Discogs does not recognize the style "{style_name}".'
                 )
+            # Discogs uses alternative IDs for labels shared by multiple genres.
+            if len(matches) > 1:
+                require_all_styles = False
             style_ids.extend(matches)
     if style_ids:
         graph_filter["styleId"] = list(dict.fromkeys(map(str, style_ids)))
-        graph_filter["styleIdAnd"] = True
+        graph_filter["styleIdAnd"] = require_all_styles
 
     for key in _INTEGER_ARRAY_FILTERS:
         values = grouped.get(key) or []
@@ -1136,9 +1142,16 @@ def _time_slices(oldest, newest, total_count):
     return slices
 
 
+def _marketplace_total(search):
+    total = search.get("totalCount")
+    if type(total) is not int or total < 0:
+        raise DiscogsProtocolError("Discogs did not return a valid listing count. Please retry.")
+    return total
+
+
 def fetch_marketplace_inventory(search_query, progress_callback=None):
     newest_search = _marketplace_search(search_query, first=1)
-    total_count = _safe_int(newest_search.get("totalCount"))
+    total_count = _marketplace_total(newest_search)
     if total_count <= 0:
         raise DiscogsNoResultsError(
             "This Discogs filter is valid but currently has no records for sale."
@@ -1231,21 +1244,20 @@ def fetch_marketplace_inventory(search_query, progress_callback=None):
     for record in all_records:
         unique_records[record["href"]] = record
     records = list(unique_records.values())
+    if len(records) < total_count:
+        # A seller may have removed listings during the scan. Verify a short
+        # result against the live total before calling it complete.
+        current_total = _marketplace_total(_marketplace_search(search_query, first=1))
+        if len(records) < current_total:
+            raise DiscogsTemporaryError(
+                f"Discogs returned only {format_count(len(records))} of "
+                f"{format_count(current_total)} listings. Please press search again."
+            )
     if not records:
         raise DiscogsNoResultsError(
             "This Discogs filter is valid but currently has no records for sale."
         )
 
-    # Live inventories can change while a large scrape is running. A material
-    # shortfall indicates a broken cursor boundary and must not be presented as
-    # a complete result.
-    shortfall = total_count - len(records)
-    allowed_drift = max(10, math.ceil(total_count * 0.01))
-    if shortfall > allowed_drift:
-        raise DiscogsTemporaryError(
-            f"Discogs returned only {format_count(len(records))} of about "
-            f"{format_count(total_count)} listings. Please press search again."
-        )
     print(f"Marketplace complete: {format_count(len(records))} unique listings")
     if progress_callback:
         # The inventory can gain or lose listings during a long scrape. Once all

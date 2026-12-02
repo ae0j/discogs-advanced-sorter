@@ -90,6 +90,32 @@ class UrlParsingTests(unittest.TestCase):
                 "https://www.discogs.com/shop/list/?newDiscogsFilter=value"
             )
 
+    @patch("process._get_style_ids_by_name", return_value={
+        "disco": ["250", "43"], "pop rock": ["106"], "ambient": ["11"]
+    })
+    def test_style_labels_follow_the_marketplace_match_rule(self, _styles):
+        for labels, ids, require_all in [
+            ("Disco&style=Pop+Rock", ["250", "43", "106"], False),
+            ("Pop+Rock&style=Ambient", ["106", "11"], True),
+        ]:
+            with self.subTest(labels=labels):
+                result = marketplace_query_from_url(
+                    "https://www.discogs.com/shop/list/?seller=2372731&style=" + labels
+                )
+                self.assertEqual(result["filter"], {
+                    "seller": [2372731], "styleId": ids, "styleIdAnd": require_all
+                })
+
+    def test_item_photo_filter_only_applies_when_selected(self):
+        for value in ("true", "false"):
+            query = marketplace_query_from_url(
+                "https://www.discogs.com/shop/list/?seller=42&hasItemPhotos=" + value
+            )
+            expected = {"seller": [42]}
+            if value == "true":
+                expected["hasInventoryImages"] = True
+            self.assertEqual(query["filter"], expected)
+
     def test_current_price_bucket_syntax_matches_discogs_boundaries(self):
         between = marketplace_query_from_url(
             "https://www.discogs.com/shop/list/?price=5-25"
@@ -339,6 +365,26 @@ class ParallelPaginationTests(unittest.TestCase):
             ),
             1,
         )
+
+    @patch("process._fetch_cursor_segment")
+    @patch("process._marketplace_search")
+    def test_short_result_is_checked_against_the_current_count(self, search, segment):
+        first_page = {"totalCount": 2, "edges": [{"node": {"listedDate": "2026-09-01T12:00:00Z"}}]}
+        segment.return_value = ([{"href": "/sell/item/1"}], [])
+        for current in (2, 1):
+            with self.subTest(current=current):
+                search.side_effect = [first_page, first_page, {"totalCount": current}]
+                if current == 2:
+                    with self.assertRaisesRegex(DiscogsTemporaryError, "only 1 of 2"):
+                        fetch_marketplace_inventory({"filter": {}})
+                else:
+                    self.assertEqual(fetch_marketplace_inventory({"filter": {}}),
+                                     [{"href": "/sell/item/1"}])
+
+    @patch("process._marketplace_search", return_value={"edges": []})
+    def test_missing_total_is_not_an_empty_search(self, search):
+        with self.assertRaisesRegex(DiscogsProtocolError, "valid listing count"):
+            fetch_marketplace_inventory({"filter": {}})
 
     @patch("process._fetch_cursor_segment")
     @patch("process._marketplace_search")
